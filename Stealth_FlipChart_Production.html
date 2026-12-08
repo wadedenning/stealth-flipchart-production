@@ -5068,22 +5068,45 @@ body.presenter .header-sep { display: none; }
       });
   };
 
+  // Same reasoning as the state poll: fast while drafts are moving, slow
+  // otherwise, silent in a background tab, and it never stops by itself.
+  var IDLE_POLL_MS = 15000;
+  var GRACE_MS     = 60000;
+  var pollTimer    = null;
+  var lastRowSig   = null;
+  var lastLiveAt   = Date.now();
+
+  function schedule() {
+    var live = (Date.now() - lastLiveAt) < GRACE_MS;
+    pollTimer = setTimeout(poll, live ? POLL_MS : IDLE_POLL_MS);
+  }
+
   function poll() {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    if (document.hidden) { schedule(); return; }
     fetch(BASE + '/pending?user_id=' + encodeURIComponent(AGENT_ID),
           { headers: relayHeaders(), cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (rows) {
         pendingList = Array.isArray(rows) ? rows : [];
+        // Any change to what is queued means something is happening, so keep
+        // asking fast for a minute afterwards.
+        var sig = pendingList.map(function (r) { return r.id; }).join(',');
+        if (sig !== lastRowSig) { lastRowSig = sig; lastLiveAt = Date.now(); }
         renderBadge();
         // Only open by itself when nothing is already on screen, so it can
         // never wipe out something the agent is part way through editing.
         if (!current && pendingList.length) show(pendingList[0]);
       })
-      .catch(function () { /* relay unreachable; try again next poll */ });
+      .catch(function () { /* relay unreachable; try again next poll */ })
+      .then(schedule);
   }
 
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) poll();
+  });
+
   poll();
-  setInterval(poll, POLL_MS);
 })();
 </script>
 
@@ -5449,15 +5472,62 @@ body.presenter .header-sep { display: none; }
     }
   }
 
+  // ---- how often to ask ------------------------------------------------
+  // Until 2026-12-08 this asked every second for ever, in every open tab,
+  // whether or not a call was running and whether or not anyone was looking.
+  // Two charts left open put 148,519 requests through the relay in 24 hours
+  // and blew the Cloudflare daily limit, which takes the relay down for
+  // everybody. The chart now asks every second only while a call is live,
+  // drops to IDLE_POLL_MS between calls, and asks nothing at all while the
+  // tab is in the background.
+  //
+  // Deliberately no sleep state. A chart that stops on its own would be a
+  // second way for this thing to be silently dead, and four weeks of exactly
+  // that is what the 9 November breakage cost. Slow is recoverable by
+  // waiting; stopped is only recoverable if somebody notices.
+  var IDLE_POLL_MS = 10000;      // between calls
+  var GRACE_MS     = 90000;      // stay fast this long after the last sign of life
+  var pollTimer    = null;
+  var lastSeenUuid = null;
+  var lastLiveAt   = Date.now(); // a chart opened mid-call starts fast
+
+  function schedule() {
+    var live = (Date.now() - lastLiveAt) < GRACE_MS;
+    pollTimer = setTimeout(poll, live ? POLL_MS : IDLE_POLL_MS);
+  }
+
   function poll() {
+    // Clear first so a wake-up and a pending timer cannot both run, which
+    // would double the request rate for the rest of the session.
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    // Nobody is reading a background tab, so it has no reason to ask.
+    if (document.hidden) { schedule(); return; }
     fetch(RELAY_URL + '?user_id=' + encodeURIComponent(AGENT_ID), { headers: relayHeaders(), cache:'no-store' })
       .then(function (r) { return r.json(); })
-      .then(apply)
+      .then(function (state) {
+        // A call_uuid we have not seen counts as life even before the coach
+        // has said anything, so the chart keeps up with the start of a call
+        // instead of waiting out a ten second idle interval.
+        var uuid = (state && state.call_uuid) || null;
+        var act  = (state && state.last_claude_at) || 0;
+        if (uuid !== lastSeenUuid || (act && (Date.now() - act) < IDLE_MS)) {
+          lastLiveAt = Date.now();
+        }
+        lastSeenUuid = uuid;
+        apply(state);
+      })
       .catch(function () {
         dotEl.className = 'stale';
         noteEl.textContent = 'cannot reach relay';
-      });
+      })
+      .then(schedule);
   }
+
+  // Coming back to the tab asks straight away rather than waiting out
+  // whatever interval happened to be pending.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) poll();
+  });
 
   window.RELAY = {
     toggle: function () {
@@ -5470,7 +5540,6 @@ body.presenter .header-sep { display: none; }
   };
 
   poll();
-  setInterval(poll, POLL_MS);
 })();
 </script>
 
