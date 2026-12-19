@@ -5094,6 +5094,38 @@ body.presenter .header-sep { display: none; }
         var sig = pendingList.map(function (r) { return r.id; }).join(',');
         if (sig !== lastRowSig) { lastRowSig = sig; lastLiveAt = Date.now(); }
         renderBadge();
+
+        // A DRAFT ON SCREEN CAN BE FILED WITHOUT THE AGENT (2026-12-19).
+        // Same fix as Cards.html: since relay v133 a no-conversation call
+        // files its own note when the disposition is ticked and drops out of
+        // /pending, but the chart kept showing it until refreshed. Close it
+        // and reset, unless the agent has typed in it or their own Accept is
+        // in flight. Only on a real list from the relay.
+        if (current && current.id && Array.isArray(rows)) {
+          var still = pendingList.some(function (p) {
+            return p && p.id === current.id;
+          });
+          var acc = document.getElementById('summary-accept');
+          var box = document.getElementById('summary-text');
+          if (!still && !(acc && acc.disabled)) {
+            if (box && box.value === (current.draft || '')) {
+              document.body.classList.remove('has-generated',
+                                             'script-stale', 'script-adjust');
+              if (typeof window.applyCallContext === 'function') {
+                window.applyCallContext(null);
+              }
+              window.closeSummary();
+              if (typeof setType === 'function') setType('U');
+              if (typeof goNode === 'function') goNode(1);
+            } else {
+              var st = document.getElementById('summary-status');
+              if (st) st.textContent =
+                'This note has already been filed or cleared. Your edits ' +
+                'were not filed. Close this panel.';
+            }
+          }
+        }
+
         // Only open by itself when nothing is already on screen, so it can
         // never wipe out something the agent is part way through editing.
         if (!current && pendingList.length) show(pendingList[0]);
