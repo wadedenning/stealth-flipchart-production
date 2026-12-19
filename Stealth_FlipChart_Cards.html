@@ -5247,6 +5247,37 @@ body.presenter .header-sep { display: none; }
               fresh = pendingList[i]; break;
             }
           }
+          // A DRAFT ON SCREEN CAN BE FILED WITHOUT THE AGENT (2026-12-19).
+          //
+          // Since relay v133 a call with no conversation (NA, NAA, A, PAM, B,
+          // AB, DC, ADC, agent never spoke) files its own note when the
+          // disposition is ticked, so it drops out of /pending. The chart kept
+          // showing it until the page was refreshed: Wade's test, 09:34. Only
+          // trusted when the relay actually answered with a list, so a failed
+          // poll never closes anything.
+          // Skipped while the agent's own Accept is in flight (the button is
+          // disabled then), or a note they just filed would be reported as lost.
+          var accepting = el('summary-accept') && el('summary-accept').disabled;
+          if (!fresh && Array.isArray(rows) && accepting) {
+            /* their accept is finishing; it closes the panel itself */
+          } else
+          if (!fresh && Array.isArray(rows)) {
+            var box0 = el('summary-text');
+            if (box0 && box0.value === (current.draft || '')) {
+              document.body.classList.remove('has-generated',
+                                             'script-stale', 'script-adjust');
+              if (typeof window.applyCallContext === 'function') {
+                window.applyCallContext(null);
+              }
+              closeSummary();
+              if (typeof setType === 'function') setType('U');
+              if (typeof goNode === 'function') goNode(1);
+            } else {
+              el('summary-status').textContent =
+                'This note has already been filed or cleared. Your edits were ' +
+                'not filed. Close this panel.';
+            }
+          } else
           if (fresh && fresh.draft !== current.draft) {
             var box = el('summary-text');
             if (box && box.value === (current.draft || '')) {
